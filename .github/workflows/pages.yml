@@ -30,6 +30,11 @@ jobs:
         with:
           ref: claude/vibrant-ritchie-bn00ja
           path: overhaul
+      - name: Verify preview gameplay
+        working-directory: overhaul
+        run: |
+          node --check app.js
+          node --test tests/identity.test.js
       - name: Assemble stable and preview sites
         shell: bash
         run: |
@@ -40,7 +45,7 @@ jobs:
           mkdir -p site/preview
           rsync -a --exclude '.git' --exclude '.github' --exclude tests --exclude package.json overhaul/ site/preview/
           PREVIEW_SHA="$(git -C overhaul rev-parse HEAD)"
-          printf "(function(r){var E=r.EW=r.EW||{};E.build=Object.assign(E.build||{},{version:'v25-preview',commit:'%s',date:'%s'});})(typeof globalThis!=='undefined'?globalThis:this);\n" "$PREVIEW_SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" > site/preview/src/build-info.js
+          printf "(function(r){var E=r.EW=r.EW||{};E.build=Object.assign(E.build||{},{version:'v27-preview',commit:'%s',date:'%s'});})(typeof globalThis!=='undefined'?globalThis:this);\n" "$PREVIEW_SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" > site/preview/src/build-info.js
           rm -rf site/.git site/.github
       - name: Configure Pages
         uses: actions/configure-pages@v5
