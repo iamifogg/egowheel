@@ -780,7 +780,7 @@ const START_STAT_TABLE=[
 function learnedWeapons(){state.run.learnedWeapons=state.run.learnedWeapons||[];return state.run.learnedWeapons;}
 function gameplayBonuses(){
  const match={},training={};
- const sources=['archetype','primaryWeapon','secondaryWeapon'].map(key=>state.run.selections[key]).filter(Boolean).concat(learnedWeapons());
+ const sources=['archetype','primaryWeapon','secondaryWeapon','origin','temperament'].map(key=>state.run.selections[key]).filter(Boolean).concat(learnedWeapons());
  for(const source of sources){
   const meta=source?.meta||{};
   Object.entries(meta.match||{}).forEach(([k,v])=>match[k]=(match[k]||0)+v);
@@ -800,7 +800,7 @@ const STAT_TRADEOFFS={
 };
 function startingStatBias(statKey){
  let bias=0;
- for(const key of ['archetype','egoStyle']){
+ for(const key of ['archetype','egoStyle','origin','temperament','limitation']){
   const sel=state.run.selections[key];if(!sel)continue;
   const eff=Number(sel.effects?.[statKey]||0);
   bias+=clamp(eff*.008,-.055,.055);
@@ -1215,6 +1215,7 @@ function contributionStage(){
  ];
  const total=p.targetSpins||contributionMomentCount();
  applyMatchModifiers(opts,p,fixture);
+ if(!p.ctx?.flow&&intentFor(p).key!=='react')for(const o of opts)o.weight*=intentWeight(o,p,fixture,s);
  appendInjurySlices(opts,p,total);
  if(p.ctx?.flow){const fe=EW.weapons.flowExpression(weaponsState()),left=p.ctx.flowLeft??3,fsh=opts.filter(o=>o.meta?.flow&&!o.meta?.flowFail).reduce((t,o)=>t+o.weight,0)/opts.reduce((t,o)=>t+o.weight,0);
   return{key:'contribution_'+idx,chapter:'◆ FLOW STATE · '+fe.name.toUpperCase(),name:(p.baseSpins&&idx>=p.baseSpins?'Stoppage Time · ':'')+'Flow Moment · '+left+' left',prompt:'Your weapon reaches a level you have never touched. Exceptional actions (◆) fill '+Math.round(fsh*100)+'% of the wheel; routine errors are almost gone.',mode:'weights',options:opts,flow:true};}
@@ -1426,7 +1427,7 @@ function renderWheel(){
  else if(mode==='selectionSpin')$('#nextBtn').textContent=(picked?.meta?.role==='out'?'Accept the Decision':'Continue to the U-20 Match');
  else if(mode==='nelSpin')$('#nextBtn').textContent='Enter Neo Egoist League';
  else $('#nextBtn').textContent=state.run.buildIndex===BUILD_STAGES.length-1?'Roll Starting Stats':'Next Build Stage';
- renderBuildStrip();
+ renderBuildStrip();renderIntentPanel();
 }
 function renderBuildStrip(){
  const mode=state.run.mode;
@@ -1815,7 +1816,7 @@ function duelCandidate(fixture){
  const def=isDefensiveRole();
  const score=id=>{const q=w.players[id],r=rel(id);let v=(q.named?(q.tier===1?30:15):0)+q.ovr*.4;if(r)v+=r.rivalry*.6+r.respect*.1;const attacker=['CF','WG','AM'].includes(q.pos);if(def===attacker)v+=12;return v;};
  const best=ids.slice().sort((a,b)=>score(b)-score(a))[0];
- const q=w.players[best];return(q.named||(rel(best)?.rivalry||0)>=40)?best:null;
+ const q=w.players[best];return(q.named||(rel(best)?.rivalry||0)>=30)?best:null;
 }
 function scheduleDuel(p,fixture){
  const c=state.run.career,forced=c?.forceDuel&&fixture?.cast?.opp?.includes(c.forceDuel)?c.forceDuel:null;
@@ -2022,7 +2023,9 @@ function flowRecord(p,outcome,tags){
 function resolveContributionOutcome(outcome){
  const p=state.run.pendingMatch;if(!p||!outcome)return;
  const tags=OUTCOME_TAGS[outcome.name]||outcome.meta?.tags||[],add=outcome.meta?.contrib||{};
+ const wasFlow=!!p.ctx?.flow;
  applyContribution(p,outcome,tags);
+ resolveIntent(outcome,p,currentFixture(),wasFlow);
  const target=p.contributions,minute=momentMinute(p,p.spinIndex||0);
  if(add.secondYellow||(target.yellowCards||0)>=2){target.sentOff=1;target.redCards=(target.redCards||0)+1;p.endedEarly=true;}
  if(add.sentOff||add.secondYellow||(target.sentOff&&!p.redLogged)){p.redLogged=true;p.ctx?.timeline.push({m:minute,t:'card',txt:'Sent off'});}
@@ -2119,6 +2122,7 @@ function finalizeContributionMatch(){
  rep.duel=p.duel&&p.duel.done?{oppId:p.duel.oppId,name:p.duel.name,result:p.duel.result,approach:p.duel.approach}:null;
  if(currentObjective().result&&rep.result==='WIN')rep.rating=clamp(rep.rating+.12,3.2,10);
  rep.moments=matchMoments(rep,fixture);
+ rep.intentLog=(p.intentLog||[]).slice();if(rep.intentLog.length)rep.moments.push('Intentions: '+rep.intentLog.filter(x=>x.success).length+' worked, '+rep.intentLog.filter(x=>x.negative).length+' backfired.');
  if(rep.flow)flowAftermath(rep,fixture);
  afterMatchWeapons(rep,fixture,p);
  c.report=rep;applyPostMatch(rep,fixture);recordHistory();if(rep.goals)goalSound();
@@ -2430,7 +2434,7 @@ function qualificationStatus(){
 // ===== RELATIONSHIPS (src/engine/relationships.js) =====
 function relStore(){const c=state.run.career;if(!c)return{};c.relations=c.relations||{};return c.relations;}
 function relationFor(id,peek){
- const w=worldOf(),p=w?.players[id];if(!p||p.isMe||!p.named)return null;
+ const w=worldOf(),p=w?.players[id];if(!p||p.isMe)return null;
  const store=relStore();if(!store[id]){if(peek)return null;store[id]=EW.relationships.create(p,w.players.me);}
  const r=store[id];if(p.status==='eliminated'&&!r.eliminated){r.eliminated=true;EW.relationships.adjust(r,{});}
  return r;
@@ -2465,7 +2469,7 @@ function mainRival(){
 }
 function relationsAfterMatch(fixture,rep){
  const w=worldOf(),c=state.run.career;if(!w||!fixture?.cast||rep.type!=='match')return;
- const mates=fixture.cast.mine.filter(id=>w.players[id]?.named),opps=fixture.cast.opp.filter(id=>w.players[id]?.named);
+ const mates=fixture.cast.mine.filter(id=>id!=='me'&&(w.players[id]?.named||relStore()[id])),opps=fixture.cast.opp.filter(id=>w.players[id]?.named||relStore()[id]);
  const res=rep.result==='WIN'?1:rep.result==='LOSS'?-1:0,myDef=(rep.tackles||0)+(rep.interceptions||0)+(rep.blocks||0)+(rep.clearances||0)+(rep.recoveries||0);
  const W=weaponsState(),famTags=EW.weapons.FAMILIES[W?.primary?.family]?.tags||[],weaponUses=(rep.contributionLabels||[]).filter(l=>(OUTCOME_TAGS[l]||[]).some(t=>famTags.includes(t))).length;
  c.lastAssistedBy=null;
@@ -2556,7 +2560,7 @@ function renderRivals(){
  if(!w){box.innerHTML='<div class="empty-state">Start a career to meet your rivals.</div>';return;}
  const list=Object.entries(store).map(([id,r])=>({id,r,p:w.players[id]})).filter(x=>x.p).sort((a,b)=>(b.r.rivalry+b.r.trust+b.r.compat/2)-(a.r.rivalry+a.r.trust+a.r.compat/2));
  if(!list.length){box.innerHTML='<div class="empty-state">Nobody knows your name yet. Play against named egoists to start relationships.</div>';return;}
- box.innerHTML=list.map(({id,r,p})=>{const e=r.enc;return'<article class="rival-card '+(r.status||'').toLowerCase().replace(/\s+/g,'-')+'"><button type="button" class="rival-head" data-player="'+esc(id)+'">'+portraitHtml(id,r.rivalry>=55?'confident':r.trust>=55?'elated':'neutral',56)+'<div><span class="kicker">'+esc(EW.relationships.identities(r).join(' · '))+'</span><h3>'+esc(p.name)+'</h3><small>'+esc(EW.world.GROUP_LABEL[p.pos])+' · '+esc(p.club||p.team||'')+' · OVR '+Math.round(p.ovr)+(p.rank&&p.status==='active'?' · #'+p.rank:'')+'</small></div><span class="rival-quote">'+(r.rivalry>=50?'“'+esc(EW.relationships.line(p,'rival'))+'”':'')+'</span></button>'+relationBars(r)+'<div class="rival-meta"><span>Played with <b>'+e.with+'</b></span><span>Against <b>'+e.against+'</b> ('+e.wins+'W '+e.losses+'L)</span><span>Duels <b>'+e.duelWins+'/'+e.duels+'</b></span><span>Assists to/from <b>'+e.assistsTo+'/'+e.assistsFrom+'</b></span>'+((r.read||0)>=2?'<span class="read">Has read your weapon ('+r.read+')</span>':'')+((r.enc.counters||0)?'<span class="read">Evolved to beat you ×'+r.enc.counters+'</span>':'')+'</div>'+partnershipHtml(id,r,p)+(r.moments.length?'<div class="profile-timeline">'+r.moments.slice(-4).reverse().map(m=>'<div class="timeline-row"><span>'+esc(m.stage||'')+'</span><strong>'+esc(m.text)+'</strong></div>').join(''):'')+(r.moments.length?'</div>':'')+'</article>';}).join('');
+ box.innerHTML=list.map(({id,r,p})=>{const e=r.enc;return'<article class="rival-card '+(r.status||'').toLowerCase().replace(/\s+/g,'-')+'"><button type="button" class="rival-head" data-player="'+esc(id)+'">'+portraitHtml(id,r.rivalry>=55?'confident':r.trust>=55?'elated':'neutral',56)+'<div><span class="kicker">'+esc(EW.relationships.identities(r).join(' · '))+'</span><h3>'+esc(p.name)+'</h3><small>'+esc(EW.world.GROUP_LABEL[p.pos])+' · '+esc(p.club||p.team||'')+' · OVR '+Math.round(p.ovr)+(p.rank&&p.status==='active'?' · #'+p.rank:'')+'</small></div><span class="rival-quote">'+(r.rivalry>=50?'“'+esc(EW.relationships.line(p,'rival'))+'”':'')+'</span></button>'+relationBars(r)+'<div class="rival-meta"><span>Played with <b>'+e.with+'</b></span><span>Against <b>'+e.against+'</b> ('+e.wins+'W '+e.losses+'L)</span><span>Duels <b>'+e.duelWins+'/'+e.duels+'</b></span><span>Assists to/from <b>'+e.assistsTo+'/'+e.assistsFrom+'</b></span>'+((r.read||0)>=2?'<span class="read">Has read your weapon ('+r.read+')</span>':'')+((r.enc.counters||0)?'<span class="read">Evolved to beat you ×'+r.enc.counters+'</span>':'')+'</div>'+partnershipHtml(id,r,p)+intentRivalHtml(r)+(r.moments.length?'<div class="profile-timeline">'+r.moments.slice(-4).reverse().map(m=>'<div class="timeline-row"><span>'+esc(m.stage||'')+'</span><strong>'+esc(m.text)+'</strong></div>').join(''):'')+(r.moments.length?'</div>':'')+'</article>';}).join('');
 }
 // ===== EVENT DIRECTOR (src/engine/director.js) =====
 function directorContext(fixture){
@@ -3986,7 +3990,7 @@ function renderProfile(){
  const defActions=e?(tot.defActions||0):((tot.tackles||0)+(tot.interceptions||0)+(tot.blocks||0)+(tot.clearances||0)+(tot.recoveries||0));
  const avg=e?e.averageRating:(tot.apps?(tot.ratingTotal/tot.apps).toFixed(2):'—');
  const epBlock=e?'<div class="profile-block"><span class="kicker">FULL CAREER</span><h3>'+esc(e.legacy)+' · retired '+e.retirementAge+'</h3><p class="profile-sub">Peak OVR: '+e.peakOvr+' · Retirement OVR: '+e.retirementOvr+'<br>International: '+e.lifetime.caps+' caps · '+e.lifetime.intGoals+' goals<br>Later-career trophies: '+e.honours.length+' · Individual honours: '+e.awards.length+'<br>Transfers: '+esc(e.transfers.join(' · ')||'None')+'</p></div>':'';
- $('#profileContent').innerHTML='<div class="profile-hero"><span class="kicker">'+(e?'RETIRED EGOIST':'CURRENT EGOIST')+'</span><div class="profile-title">'+esc(state.run.name)+'</div><div class="profile-sub">'+(e?'PEAK '+e.peakOvr:'OVR '+overall(s))+' · '+esc(state.run.selections.primaryWeapon?.name||'No primary weapon')+' · '+(c?.bid?'¥'+c.bid+'m bid':'No bid yet')+'</div></div><div class="profile-block"><span class="kicker">CAREER NUMBERS</span><h3>'+tot.apps+' appearances · '+tot.goals+' goals · '+tot.assists+' assists</h3><p class="profile-sub">Defensive actions: '+defActions+'<br>Average rating: '+avg+'<br>First Selection points: '+(c?.firstSelectionPoints||0)+'<br>Detailed-run trophies: '+esc((c?.trophies||[]).join(' · ')||'—')+'<br>Rival: '+esc(c?.rival||'—')+'</p></div>'+epBlock+weaponProfileBlock()+'<div class="profile-block"><span class="kicker">LEARNED WEAPONS</span><h3>'+(learnedWeapons().length?learnedWeapons().map(w=>esc(w.name)).join(' · '):'None yet')+'</h3><p class="profile-sub">'+(learnedWeapons().length?learnedWeapons().map(w=>esc(w.name)+' — '+esc(w.source||'evolved')).join('<br>'):'Learn from elite players or trigger breakthroughs to add permanent weapons.')+'</p></div><div class="profile-block"><span class="kicker">MATCH HISTORY</span><h3>Detailed career timeline</h3><div class="profile-timeline">'+(c?.history?.slice().reverse().map(h=>'<div class="timeline-row"><span>'+esc(h.stage)+' · '+esc(h.opponent)+'</span><strong>'+esc(h.summary)+'</strong></div>').join('')||'<div class="empty-state">Play your first match to begin the timeline.</div>')+'</div></div>';
+ $('#profileContent').innerHTML='<div class="profile-hero"><span class="kicker">'+(e?'RETIRED EGOIST':'CURRENT EGOIST')+'</span><div class="profile-title">'+esc(state.run.name)+'</div><div class="profile-sub">'+(e?'PEAK '+e.peakOvr:'OVR '+overall(s))+' · '+esc(state.run.selections.primaryWeapon?.name||'No primary weapon')+' · '+(c?.bid?'¥'+c.bid+'m bid':'No bid yet')+'</div></div><div class="profile-block"><span class="kicker">CAREER NUMBERS</span><h3>'+tot.apps+' appearances · '+tot.goals+' goals · '+tot.assists+' assists</h3><p class="profile-sub">Defensive actions: '+defActions+'<br>Average rating: '+avg+'<br>First Selection points: '+(c?.firstSelectionPoints||0)+'<br>Detailed-run trophies: '+esc((c?.trophies||[]).join(' · ')||'—')+'<br>Rival: '+esc(c?.rival||'—')+'</p></div>'+epBlock+identityProfileHtml()+weaponProfileBlock()+'<div class="profile-block"><span class="kicker">LEARNED WEAPONS</span><h3>'+(learnedWeapons().length?learnedWeapons().map(w=>esc(w.name)).join(' · '):'None yet')+'</h3><p class="profile-sub">'+(learnedWeapons().length?learnedWeapons().map(w=>esc(w.name)+' — '+esc(w.source||'evolved')).join('<br>'):'Learn from elite players or trigger breakthroughs to add permanent weapons.')+'</p></div><div class="profile-block"><span class="kicker">MATCH HISTORY</span><h3>Detailed career timeline</h3><div class="profile-timeline">'+(c?.history?.slice().reverse().map(h=>'<div class="timeline-row"><span>'+esc(h.stage)+' · '+esc(h.opponent)+'</span><strong>'+esc(h.summary)+'</strong></div>').join('')||'<div class="empty-state">Play your first match to begin the timeline.</div>')+'</div></div>';
 }
 function weaponProfileBlock(){
  const W=weaponsState();if(!W)return'';
@@ -4086,7 +4090,7 @@ function renderAll(){
  if(globalThis.__EGOWHEEL_TEST__?.headless)return;
  const wheelMode=['build','statSpin','trainingSpin','betweenSpin','learnSpin','learningRewardSpin','positionExperimentSpin','injuryEventSpin','egoEventSpin','weaponEventSpin','contributionSpin','duelSpin','criticalSpin','breakthroughSpin','challengeSpin','survivalSpin','selectionSpin','sceneSpin','nelSpin'].includes(state.run.mode);
  $('#setupPanel').hidden=!wheelMode;if(wheelMode){renderWheel();renderSpinResult();}
- renderMatchHud();renderCriticalPanel();renderDebug();showNextMoment();
+ renderMatchHud();renderCriticalPanel();renderIntentPanel();renderDebug();showNextMoment();
  renderCareer();renderPlayer();renderProfile();renderArchive();renderRanks();renderRivals();renderLife();renderView();syncAudio();syncFastSpin();
  $('#quickBuildBtn').hidden=state.run.mode!=='build';
 }
@@ -4237,6 +4241,7 @@ function archiveCareer(){
 
 function bind(){
  document.addEventListener('pointerdown',()=>{if(audioEnabled){ensureAudio();startMusic();}},{once:true});
+ $('#intentPanel')?.addEventListener('click',e=>{const b=e.target.closest('[data-intent]');if(b)chooseIntent(b.dataset.intent);});
  $('#spinBtn').addEventListener('click',spinCurrent);$('#nextBtn').addEventListener('click',nextBuild);$('#quickBuildBtn').addEventListener('click',quickBuild);
  $('#playerName').addEventListener('input',e=>{state.run.name=e.target.value.slice(0,36);renderPlayer();save();});
  $('#editLookBtn')?.addEventListener('click',openAvatarEditor);
@@ -4277,7 +4282,7 @@ function exposeTestApi(){
   get state(){return state;},set state(v){state=v;},
   spinCurrent,nextBuild,quickBuild,newRun,startBetweenEvent,applyTraining,choosePlan,playFixture,advanceFixture,
   continueProCareer,simulateCareerEpilogue,archiveCareer,currentWheelStage,currentFixture,currentStats,effectiveStats,overall,
-  layoutFor,choose,contributionStage,TRAINING_ACTIONS,MATCH_PLANS,save,load,renderAll,
+  layoutFor,choose,contributionStage,TRAINING_ACTIONS,MATCH_PLANS,save,load,renderAll,chooseIntent,identityLedger,intentWeight,resolveIntent,BUILD_STAGES,
   injuryBlocksFixture,injuryRoomOptions,chooseInjuryRoom,treatKnock,planInjuryRisk,registerInjury,
   worldOf,ensureWorld,resolveDraft,qualificationStatus,objectiveOptions,chooseObjective,chooseDuelApproach,duelOdds,weaponsState,flowChance,
   pendingWheelChoice(){return(state.run.mode==='duelSpin'&&!state.run.pendingMatch?.duel?.approach)||(state.run.mode==='criticalSpin'&&!activeCritical()?.choice);},
@@ -4306,5 +4311,162 @@ function importBackup(file){
 }
 function renderBuildBadge(){const b=$('#buildBadge');if(!b)return;if(EW.channel!=='preview'){b.hidden=true;return;}b.hidden=false;const bi=EW.build||{};b.textContent='PREVIEW '+(EW.release||'v26')+' · '+(bi.commit&&bi.commit!=='local'?bi.commit.slice(0,7):'local');b.title='Overhaul preview build'+(bi.date?' deployed '+bi.date:'')+'. Saves are separate from the live game.';}
 function init(){try{ensureProMigration();}catch(_){}if(EW.agency&&EW.director&&!EW.director.CATALOGUE.some(e=>e.cat==='initiated'))EW.director.CATALOGUE.push(...EW.agency.initiatedEvents());exposeTestApi();bind();renderBuildBadge();renderAll();if(loadNotes.length)toast(loadNotes.join(' '));if('serviceWorker'in navigator)navigator.serviceWorker.register('./service-worker.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{});}
+
+/* v27 — Identity & Consequence. Additive fields keep v9 saves readable. */
+const INTENTS=[
+ {key:'react',name:'Read the game',desc:'Let the match dictate your next contribution.',tags:[],stat:null,up:1,down:1,risk:1},
+ {key:'finish',name:'Demand the finish',desc:'Hunt shots and goals; force the issue and risk wasting chances.',tags:['goal','finish','shot'],stat:'finishing',up:1.65,down:.78,risk:1.36},
+ {key:'combine',name:'Create a chemical reaction',desc:'Look for a teammate and manufacture a chance. Less personal shooting.',tags:['pass','create','combo'],stat:'passing',up:1.65,down:.76,risk:1.12},
+ {key:'isolate',name:'Break the marker',desc:'Take on an opponent yourself. More carries and dribbles; turnovers can hurt.',tags:['dribble','carry','duel'],stat:'dribbling',up:1.72,down:.79,risk:1.34},
+ {key:'hunt',name:'Hunt the ball',desc:'Press, intercept and win the next duel; mistimed challenges bring cards.',tags:['def','press','read','block'],stat:'defense',up:1.62,down:.78,risk:1.30},
+ {key:'reset',name:'Control the tempo',desc:'Protect the ball, reduce mistakes and look for simple progression; fewer highlights.',tags:['pass','control','vision','read'],stat:'control',up:1.22,down:.78,risk:.63}
+];
+const identityStages=[
+ {key:'origin',chapter:'PLAYER IDENTITY',name:'Football Origins',prompt:'Where did your football identity begin?',mode:'equal',options:[
+  option('Street Cage Graduate','Small spaces taught you to improvise; structured positioning is less natural.','common',{dribbling:3,control:3,defense:-2,offBall:-1},'STREET',{intent:'isolate',training:{duels:.12}}),
+  option('Academy Castoff','You understand systems, but you arrive with something to prove.','common',{vision:3,passing:2,ego:2,physical:-2},'CASTOFF',{intent:'combine',training:{film:.12}}),
+  option('School Team Captain','You became the dependable centre of an ordinary team.','common',{stamina:3,passing:2,ego:1,dribbling:-2},'CAPTAIN',{intent:'combine',training:{passing:.12}}),
+  option('Futsal Specialist','Five-a-side taught you rapid decisions and close-range tricks.','common',{control:3,technique:3,speed:-2},'FUTSAL',{intent:'isolate',training:{duels:.12}}),
+  option('Track Convert','Your running is ahead of your football education.','common',{speed:4,acceleration:3,technique:-3,passing:-2},'TRACK',{intent:'isolate',training:{speed:.14}}),
+  option('Defender Reinvented','You learned to kill attacks before learning to start them.','common',{defense:4,reactions:2,finishing:-2},'CONVERT',{intent:'hunt',training:{press:.14}}),
+  option('Provincial Goal Machine','You were a star against weaker opposition; this is your first true test.','common',{finishing:4,shotPower:2,vision:-2},'LOCAL ACE',{intent:'finish',training:{finishing:.12}}),
+  option('Tactical Obsessive','Hours studying football made the game intelligible before it became instinctive.','common',{vision:4,passing:2,acceleration:-2},'STUDENT',{intent:'reset',training:{film:.14}}),
+  option('Sunday League Survivor','Physical duels and bad pitches made you resilient.','common',{physical:3,stamina:3,control:-2},'SURVIVOR',{intent:'hunt',training:{gym:.12}}),
+  option('Unscouted Natural','Nobody refined your technique; you learned from your own mistakes.','common',{ego:3,reactions:2,technique:-2},'NATURAL',{intent:'finish',training:{ego:.12}})
+ ]},
+ {key:'temperament',chapter:'PLAYER IDENTITY',name:'Competitive Temperament',prompt:'How do you behave when the game becomes personal?',mode:'equal',options:[
+  option('Ice Veins','High-stakes decisions are easier when you refuse to rush.','common',{reactions:2,control:2,ego:-1},'ICE',{intent:'reset',risk:.88}),
+  option('Volcanic','You turn frustration into action, sometimes too eagerly.','common',{ego:4,physical:1,control:-2},'VOLCANIC',{intent:'hunt',risk:1.15}),
+  option('Quietly Obsessive','Repetition and private improvement matter more than recognition.','common',{technique:2,vision:2,physical:-1},'OBSESSIVE',{intent:'reset',risk:.95}),
+  option('Combative Showman','Being watched makes you want to humiliate your marker.','common',{ego:3,dribbling:2,defense:-2},'SHOWMAN',{intent:'isolate',risk:1.12}),
+  option('Ruthless Pragmatist','A goal matters more than whether the route to it looks impressive.','common',{finishing:2,reactions:2,technique:-1},'PRAGMATIC',{intent:'finish',risk:.94}),
+  option('Empathic Competitor','You read the personalities around you and use that knowledge.','common',{passing:3,vision:2,ego:-2},'EMPATH',{intent:'combine',risk:.94}),
+  option('Defiant Underdog','Every stronger rival is an invitation rather than a warning.','common',{ego:3,stamina:2,control:-1},'DEFIANT',{intent:'hunt',risk:1.06}),
+  option('Restless Inventor','A conventional solution is never quite satisfying.','common',{technique:3,dribbling:1,passing:-1},'INVENTOR',{intent:'isolate',risk:1.08})
+ ]},
+ {key:'limitation',chapter:'PLAYER IDENTITY',name:'Fatal Flaw',prompt:'What must you overcome to become complete? Every weakness can be worked around.',mode:'equal',options:[
+  option('Tunnel Vision','When chasing your own goal, nearby teammates disappear from your thinking.','common',{vision:-4,passing:-2,ego:2},'TUNNEL',{weakIntent:'finish',weakStat:'vision'}),
+  option('Overthinking','Too many options delay your first decisive action.','common',{reactions:-4,acceleration:-1,vision:2},'OVERTHINK',{weakIntent:'isolate',weakStat:'reactions'}),
+  option('Contact Aversion','Physical pressure makes you hurry your decisions.','common',{physical:-4,control:-1,technique:2},'CONTACT',{weakIntent:'hunt',weakStat:'physical'}),
+  option('Predictable Rhythm','The same reliable movement becomes easy to anticipate.','common',{dribbling:-3,technique:-2,control:2},'RHYTHM',{weakIntent:'isolate',weakStat:'technique'}),
+  option('Hero Complex','You attempt the spectacular even when a pass is available.','common',{passing:-3,vision:-2,shotPower:2},'HERO',{weakIntent:'finish',weakStat:'passing'}),
+  option('Slow Starter','You need time to find the rhythm of a competitive match.','common',{acceleration:-3,reactions:-2,stamina:2},'SLOW START',{weakIntent:'hunt',weakStat:'reactions'}),
+  option('Fear of Failure','You sometimes choose the comfortable pass instead of the decisive one.','common',{ego:-4,finishing:-1,control:2},'FEAR',{weakIntent:'finish',weakStat:'ego'}),
+  option('Overgenerous','You make space for others at the expense of your own threat.','common',{finishing:-3,offBall:-2,passing:2},'GENEROUS',{weakIntent:'combine',weakStat:'offBall'}),
+  option('Loose Discipline','When the contest becomes personal, your timing deteriorates.','common',{defense:-3,reactions:-2,physical:2},'DISCIPLINE',{weakIntent:'hunt',weakStat:'defense'})
+ ]},
+ {key:'ambition',chapter:'PLAYER IDENTITY',name:'Personal Dream',prompt:'What would make your career worth remembering?',mode:'equal',options:[
+  option('World’s Greatest Scorer','Become the name every goalkeeper fears.','common',{},'TOP SCORER',{intent:'finish',goal:12}),
+  option('The Irreplaceable Partner','Create a combination that nobody can stop.','common',{},'PARTNER',{intent:'combine',goal:12}),
+  option('Conquer Every Marker','Make even the strongest opponents rethink their football.','common',{},'CONQUER',{intent:'isolate',goal:12}),
+  option('The Unbreakable Wall','Become the player who ends other egoists’ dreams.','common',{},'WALL',{intent:'hunt',goal:12}),
+  option('The Architect of Victory','Own the rhythm, not just the scoreline.','common',{},'ARCHITECT',{intent:'reset',goal:12}),
+  option('A Football Revolution','Prove a nobody can invent an entirely new way to play.','common',{},'REVOLUTION',{intent:'react',goal:18})
+ ]}
+];
+BUILD_STAGES.push(...identityStages);
+const newArches=[
+ ['Blind-Side Finisher','Finishes by breaking the defender’s sightline rather than their body.','common',{offBall:5,reactions:3,finishing:2,physical:-2},'finish',{shots:.45,goalP:.015},{film:.16}],
+ ['Second-Ball Vulture','Turns loose clearances and ricochets into immediate threats.','common',{reactions:5,offBall:3,finishing:2,passing:-2},'finish',{shots:.45},{finishing:.16}],
+ ['Touchline Locksmith','Draws a full-back wide before slipping through the gap inside.','common',{dribbling:4,control:4,acceleration:2,defense:-2},'isolate',{dribbles:.65},{duels:.18}],
+ ['Half-Space Surgeon','Finds a diagonal route between full-back and centre-back.','uncommon',{vision:5,passing:4,offBall:3,physical:-2},'combine',{keyPasses:.65,assistP:.02},{passing:.18}],
+ ['Pressing Architect','Coaxes opponents into a trap instead of chasing aimlessly.','uncommon',{vision:5,defense:4,stamina:3,shotPower:-2},'hunt',{defense:.8,oppDefense:.025},{press:.2,film:.12}],
+ ['Contact Artist','Uses collisions to roll away with the ball.','uncommon',{physical:5,control:5,dribbling:3,speed:-2},'isolate',{dribbles:.55,performance:.03},{gym:.15,duels:.13}],
+ ['Dead-Ball Engineer','Shapes set pieces into rehearsed scoring routes.','uncommon',{technique:5,passing:4,shotPower:3,speed:-2},'combine',{keyPasses:.5,corner:.3},{passing:.2}],
+ ['Counterweight','Balances the rest of the side and denies dangerous transitions.','common',{defense:5,vision:3,stamina:3,finishing:-2},'hunt',{defense:.85,oppDefense:.03},{press:.18}],
+ ['Rhythm Thief','Drains momentum from an opponent and accelerates at the perfect instant.','rare',{vision:5,control:5,reactions:4,shotPower:-2},'reset',{performance:.055,keyPasses:.4},{film:.25}],
+ ['Weak-Side Phantom','Appears on the far side exactly when the defence commits.','rare',{offBall:6,acceleration:4,vision:3,physical:-2},'finish',{shots:.6,goalP:.02},{speed:.16,film:.13}],
+ ['Duel Cartographer','Builds a mental map of opponents’ preferred moves.','rare',{defense:5,vision:5,reactions:4,finishing:-2},'hunt',{defense:1,performance:.04},{film:.25}],
+ ['Inverted Orchestrator','Moves inside from a nominal wide role to direct attacks.','rare',{passing:5,vision:5,control:4,physical:-2},'combine',{keyPasses:.8,assistP:.02},{passing:.25}],
+ ['False-Touch Illusionist','Disguises whether the first contact will be a shot, pass or dribble.','epic',{technique:6,control:5,dribbling:4,physical:-2},'isolate',{dribbles:.75,goalP:.02},{duels:.24}],
+ ['Gravity Forward','Pulls multiple markers toward you and frees everyone else.','epic',{physical:5,ego:5,offBall:4,speed:-2},'combine',{keyPasses:.7,mateGoals:.08},{gym:.2}],
+ ['Emergency General','Reads the collapse of a defensive structure before anyone else.','epic',{defense:6,vision:5,reactions:4,finishing:-3},'hunt',{defense:1.2,blocks:.4,clutch:.06},{film:.25}],
+ ['Phase-Shifting Egoist','Changes from creator to scorer as the opponent adjusts.','legendary',{vision:5,finishing:5,control:4,ego:3},'reset',{performance:.08,goalP:.015,keyPasses:.4},{film:.15,finishing:.15}]
+];
+for(const [name,desc,rarity,effects,intent,match,training] of newArches)ARCHETYPE_STAGE.options.push(option(name,desc,rarity,effects,name,{intent,match,training,bonusText:'Favours '+INTENTS.find(x=>x.key===intent).name.toLowerCase()}));
+function identityLedger(){
+ const c=state.run.career;if(!c)return null;
+ const l=c.identity||(c.identity={actions:{},dreamEarned:false,flawOvercome:false,history:[]});
+ l.actions=l.actions||{};l.history=l.history||[];return l;
+}
+function intentFor(p){return INTENTS.find(x=>x.key===p?.intents?.[p.spinIndex||0])||INTENTS[0];}
+function intentTarget(fixture,side,intent){
+ const w=worldOf(),ids=(fixture?.cast?.[side]||[]).filter(id=>id!=='me'&&w?.players[id]);
+ const store=relStore();
+ return ids.slice().sort((a,b)=>{
+  const score=id=>{const q=w.players[id],r=store[id];return side==='mine'?(r?.trust||25)+(r?.compat||45)*.6+q.ovr*.3:(r?.rivalry||0)*.8+q.ovr*.65+(r?.intentReads?.[intent]||0)*3;};
+  return score(b)-score(a);
+ })[0]||null;
+}
+function intentRead(p,fixture,intent){
+ const id=intentTarget(fixture,'opp',intent),r=id?relationFor(id,true):null;
+ return {id,value:Math.min(6,Math.max(0,r?.intentReads?.[intent]||0))};
+}
+function intentWeight(o,p,fixture,stats){
+ const a=intentFor(p);if(a.key==='react'||p.ctx?.flow)return 1;
+ const tags=o.meta?.tags||OUTCOME_TAGS[o.name]||[],negative=tags.includes('neg')||tags.includes('card'),fits=a.tags.some(t=>tags.includes(t));
+ const repeats=(p.intentLog||[]).slice(-2).filter(x=>x.key===a.key).length;
+ const read=intentRead(p,fixture,a.key).value;
+ const affinity=['archetype','origin','temperament'].filter(k=>state.run.selections[k]?.meta?.intent===a.key).length;
+ const flaw=state.run.selections.limitation?.meta,weak=flaw?.weakIntent===a.key&&!state.run.career?.identity?.flawOvercome;
+ const quality=clamp((stats[a.stat]||60)/70,.65,1.35);
+ if(tags.includes('injury'))return 1;
+ if(negative){const risk=a.risk*(state.run.selections.temperament?.meta?.risk||1);return fits||tags.includes('error')||tags.includes('card')?clamp(risk*(weak?1.18:1)*(1+.09*repeats+.045*read),.45,2.15):a.key==='reset'?.75:1;}
+ if(fits)return clamp(a.up*(.8+.2*quality)*(1+.06*affinity)*(1-.10*repeats-.055*read)*(weak?.91:1),.65,2.2);
+ if(tags.includes('quiet'))return a.key==='reset'?1.15:a.down;
+ return a.down;
+}
+function chooseIntent(key){
+ const p=state.run.pendingMatch;if(!p||state.run.mode!=='contributionSpin'||p.ctx?.flow||spinning||state.run.selections['contribution_'+(p.spinIndex||0)]||!INTENTS.some(x=>x.key===key))return false;
+ p.intents=p.intents||{};p.intents[p.spinIndex||0]=key;save();
+ if(!globalThis.__EGOWHEEL_TEST__?.headless){renderWheel();renderSpinResult();}return true;
+}
+function resolveIntent(outcome,p,fixture,wasFlow){
+ const a=intentFor(p),idx=p.spinIndex||0;if(wasFlow||a.key==='react')return;
+ p.intentLog=p.intentLog||[];if(p.intentLog.some(x=>x.index===idx))return;
+ const tags=outcome.meta?.tags||OUTCOME_TAGS[outcome.name]||[],negative=tags.includes('neg')||tags.includes('card'),success=!negative&&a.tags.some(t=>tags.includes(t)),l=identityLedger();
+ if(!l)return;
+ const row=l.actions[a.key]||(l.actions[a.key]={attempts:0,success:0,fail:0});
+ row.attempts++;if(success)row.success++;if(negative)row.fail++;
+ const actor=intentTarget(fixture,a.key==='combine'?'mine':'opp',a.key),q=worldOf()?.players[actor];
+ if(actor&&q&&(success||negative)){
+  if(a.key==='combine'){
+   const rel=relAdjust(actor,success?{trust:2,compat:2,respect:1}:{trust:-2,compat:-1},success?'You deliberately tried to combine and opened a route.':'A forced combination broke down.');
+   if(success&&rel&&EW.partnerships)EW.partnerships.apply(rel,{xp:1});
+  }else if(a.key!=='reset'){
+   const rel=relAdjust(actor,success?{rivalry:2,respect:1}:{rivalry:1,hostility:1},success?'You imposed your '+a.name.toLowerCase()+' approach.':'They punished your attempted approach.');
+   if(rel){rel.intentReads=rel.intentReads||{};rel.intentReads[a.key]=clamp((rel.intentReads[a.key]||0)+(success?1:.5),0,6);}
+  }
+ }
+ const text=a.name+': '+(success?'worked':negative?'backfired':'no decisive result')+(q?' · '+q.name:'');
+ p.intentLog.push({index:idx,key:a.key,success,negative,actor,text});
+ l.history.push({fx:state.run.career.fxNo||0,text});l.history=l.history.slice(-24);
+ if(p.ctx?.timeline)p.ctx.timeline.push({m:momentMinute(p,idx),t:'intent',txt:text});
+ const dream=state.run.selections.ambition?.meta,flaw=state.run.selections.limitation?.meta;
+ if(!l.flawOvercome&&flaw?.weakIntent===a.key&&row.success>=8){l.flawOvercome=true;changeStat(flaw.weakStat,3);addMilestone('identity','Overcame '+state.run.selections.limitation.name+' through eight successful attempts.');}
+ const total=Object.values(l.actions).reduce((n,x)=>n+x.success,0);
+ if(!l.dreamEarned&&dream&&(dream.intent==='react'?total: l.actions[dream.intent]?.success||0)>=dream.goal){l.dreamEarned=true;raisePotential(1);addMilestone('identity','Personal dream milestone: '+state.run.selections.ambition.name+'.');}
+}
+function renderIntentPanel(){
+ const box=$('#intentPanel');if(!box)return;const p=state.run.pendingMatch;
+ box.hidden=state.run.mode!=='contributionSpin'||!p||!!p.ctx?.flow;if(box.hidden)return;
+ const a=intentFor(p),stageKey='contribution_'+(p.spinIndex||0),done=!!state.run.selections[stageKey],fixture=currentFixture(),read=intentRead(p,fixture,a.key);
+ const stage=contributionStage(),total=stage.options.reduce((n,o)=>n+o.weight,0),positive=stage.options.filter(o=>{const t=o.meta?.tags||OUTCOME_TAGS[o.name]||[];return !t.includes('neg')&&!t.includes('card')&&a.tags.some(k=>t.includes(k));}).reduce((n,o)=>n+o.weight,0);
+ const q=worldOf()?.players[read.id],memory=a.key!=='react'&&read.value>=2&&q?' · '+q.name+' has studied this approach ('+read.value.toFixed(1)+'/6)':'';
+ box.innerHTML='<span class="kicker">YOUR INTENTION</span><h3>What are you trying to do this moment?</h3><p class="profile-sub">Choose an approach before spinning. The wheel still decides the outcome. Repetition makes you readable.</p><div class="plan-grid">'+INTENTS.map(x=>'<button type="button" data-intent="'+x.key+'" class="plan-button '+(x.key===a.key?'selected':'')+'" '+(done||spinning?'disabled':'')+'><strong>'+esc(x.name)+'</strong><span>'+esc(x.desc)+'</span></button>').join('')+'</div><p class="profile-sub">'+esc(a.key==='react'?'Neutral approach — no added risk.':Math.round(100*positive/total)+'% chance of a matching positive action'+memory)+'</p>'+(done?'<p>'+esc(p.intentLog?.find(x=>x.index===(p.spinIndex||0))?.text||'Moment resolved.')+'</p>':'');
+}
+function identityProfileHtml(){
+ const l=state.run.career?.identity,dream=state.run.selections.ambition,flaw=state.run.selections.limitation;
+ if(!dream&&!l)return '';
+ const successes=Object.values(l?.actions||{}).reduce((n,x)=>n+x.success,0);
+ const progress=dream?.meta?.intent==='react'?successes:l?.actions?.[dream?.meta?.intent]?.success||0;
+ const rows=INTENTS.filter(x=>x.key!=='react').map(x=>{const v=l?.actions?.[x.key];return '<div class="dossier-row"><span>'+esc(x.name)+'</span><strong>'+(v?.success||0)+' / '+(v?.attempts||0)+' worked</strong></div>';}).join('');
+ return '<div class="profile-block"><span class="kicker">EGO IDENTITY</span><h3>'+esc(dream?.name||'Your evolving identity')+'</h3><p class="profile-sub">'+(dream?esc(String(Math.min(progress,dream.meta.goal))+' / '+dream.meta.goal+' successful actions · '+(l?.dreamEarned?'Dream milestone achieved':'In pursuit')):'')+(flaw?'<br>Fatal flaw: '+esc(flaw.name)+(l?.flawOvercome?' — overcome':' — '+(l?.actions?.[flaw.meta.weakIntent]?.success||0)+'/8 successes'):'')+'</p>'+rows+(l?.history?.length?'<div class="profile-timeline">'+l.history.slice(-5).reverse().map(x=>'<div class="timeline-row"><span>FIXTURE '+x.fx+'</span><strong>'+esc(x.text)+'</strong></div>').join('')+'</div>':'')+'</div>';
+}
+function intentRivalHtml(r){
+ const entries=Object.entries(r.intentReads||{}).filter(([,n])=>n>=1).sort((a,b)=>b[1]-a[1]);if(!entries.length)return '';
+ return '<p class="profile-sub">Scouted tendencies: '+entries.map(([k,v])=>esc(INTENTS.find(x=>x.key===k)?.name||k)+' '+v.toFixed(1)+'/6').join(' · ')+'</p>';
+}
+
 init();
 })();
