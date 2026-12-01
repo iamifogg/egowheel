@@ -28,3 +28,16 @@ test('legacy career without new creation fields continues to build a ledger',()=
  for(const k of ['origin','temperament','limitation','ambition'])delete a.state.run.selections[k];
  assert.ok(a.identityLedger().actions);assert.ok(a.currentStats().finishing>0);
 });
+
+test('personal preparation is optional and can only be used once per fixture',()=>{
+ const {api:a}=createGame({seed:'prep'});a.quickBuild();const c=a.state.run.career;c.prepPhase='ready';c.prepared=true;c.betweenDone=true;
+ a.state.run.fitness=80;
+ assert.ok(a.prepPersonalOptions().some(x=>x.key==='recover'));
+ assert.equal(a.choosePersonalPrep('recover'),true);assert.equal(a.state.run.fitness,85);
+ assert.equal(a.choosePersonalPrep('recover'),false);assert.equal(a.state.run.fitness,85);
+});
+test('direct rival rematch memories and revenge persist',()=>{
+ const {api:a}=createGame({seed:'revenge'});a.quickBuild();const w=a.worldOf(),id=Object.keys(w.players).find(id=>w.players[id].named&&!w.players[id].isMe);
+ a.rivalryHistory(id,'beaten','force');a.rivalryHistory(id,'win','adapt');
+ const r=a.relationFor(id);assert.equal(r.duelHistory.length,2);assert.equal(r.revengeWins,1);assert.equal(r.winStreak,1);
+});

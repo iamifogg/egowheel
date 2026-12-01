@@ -1660,7 +1660,8 @@ function repairPrepState(){
 function resetMatchPreparation(c){
  if(!c)return;
  c.betweenEvent=null;c.trainingKey=null;c.trainingResult=null;c.prepResolution=null;c.tempMatchBonus=null;c.planKey='balanced';c.report=null;c.temporaryPosition=null;
- c.sceneChecked=false;c.forceDuel=null;c.lastScene=null;if(c.pendingDecision?.type==='scene')c.pendingDecision=null;
+ if(c.personalPrep?.key?.startsWith('scout:')&&c.adaptBonus)delete c.adaptBonus[c.personalPrep.actor];
+ c.sceneChecked=false;c.forceDuel=null;c.lastScene=null;c.personalPrep=null;c.personalChallenge=null;if(c.pendingDecision?.type==='scene')c.pendingDecision=null;
  state.run.pendingBetweenFollowup=null;
  setPrepPhase(c,PREP_PHASE.EVENT);
  if(c.pro)proCatchUp();
@@ -1986,6 +1987,7 @@ function resolveDuelOutcome(outcome){
  if(key==='decisive')state.run.confidence=clamp(state.run.confidence+3,0,100);
  p.ctx.timeline.push({m:minute,t:'duel',txt:'Duel vs '+(q?.short||'their star')+': '+outcome.name+(d.approach==='adapt'&&(key==='win'||key==='decisive')?' (adapted)':'')});
  if(typeof onDuelResult==='function')onDuelResult(d.oppId,key,d.approach);
+ rivalryHistory(d.oppId,key,d.approach);
  const cc=state.run.career;if(cc?.duelBonus)delete cc.duelBonus[d.oppId];if(cc?.adaptBonus)delete cc.adaptBonus[d.oppId];
 }
 function applyContribution(p,outcome,tags){
@@ -2560,7 +2562,7 @@ function renderRivals(){
  if(!w){box.innerHTML='<div class="empty-state">Start a career to meet your rivals.</div>';return;}
  const list=Object.entries(store).map(([id,r])=>({id,r,p:w.players[id]})).filter(x=>x.p).sort((a,b)=>(b.r.rivalry+b.r.trust+b.r.compat/2)-(a.r.rivalry+a.r.trust+a.r.compat/2));
  if(!list.length){box.innerHTML='<div class="empty-state">Nobody knows your name yet. Play against named egoists to start relationships.</div>';return;}
- box.innerHTML=list.map(({id,r,p})=>{const e=r.enc;return'<article class="rival-card '+(r.status||'').toLowerCase().replace(/\s+/g,'-')+'"><button type="button" class="rival-head" data-player="'+esc(id)+'">'+portraitHtml(id,r.rivalry>=55?'confident':r.trust>=55?'elated':'neutral',56)+'<div><span class="kicker">'+esc(EW.relationships.identities(r).join(' · '))+'</span><h3>'+esc(p.name)+'</h3><small>'+esc(EW.world.GROUP_LABEL[p.pos])+' · '+esc(p.club||p.team||'')+' · OVR '+Math.round(p.ovr)+(p.rank&&p.status==='active'?' · #'+p.rank:'')+'</small></div><span class="rival-quote">'+(r.rivalry>=50?'“'+esc(EW.relationships.line(p,'rival'))+'”':'')+'</span></button>'+relationBars(r)+'<div class="rival-meta"><span>Played with <b>'+e.with+'</b></span><span>Against <b>'+e.against+'</b> ('+e.wins+'W '+e.losses+'L)</span><span>Duels <b>'+e.duelWins+'/'+e.duels+'</b></span><span>Assists to/from <b>'+e.assistsTo+'/'+e.assistsFrom+'</b></span>'+((r.read||0)>=2?'<span class="read">Has read your weapon ('+r.read+')</span>':'')+((r.enc.counters||0)?'<span class="read">Evolved to beat you ×'+r.enc.counters+'</span>':'')+'</div>'+partnershipHtml(id,r,p)+intentRivalHtml(r)+(r.moments.length?'<div class="profile-timeline">'+r.moments.slice(-4).reverse().map(m=>'<div class="timeline-row"><span>'+esc(m.stage||'')+'</span><strong>'+esc(m.text)+'</strong></div>').join(''):'')+(r.moments.length?'</div>':'')+'</article>';}).join('');
+ box.innerHTML=list.map(({id,r,p})=>{const e=r.enc;return'<article class="rival-card '+(r.status||'').toLowerCase().replace(/\s+/g,'-')+'"><button type="button" class="rival-head" data-player="'+esc(id)+'">'+portraitHtml(id,r.rivalry>=55?'confident':r.trust>=55?'elated':'neutral',56)+'<div><span class="kicker">'+esc(EW.relationships.identities(r).join(' · '))+'</span><h3>'+esc(p.name)+'</h3><small>'+esc(EW.world.GROUP_LABEL[p.pos])+' · '+esc(p.club||p.team||'')+' · OVR '+Math.round(p.ovr)+(p.rank&&p.status==='active'?' · #'+p.rank:'')+'</small></div><span class="rival-quote">'+(r.rivalry>=50?'“'+esc(EW.relationships.line(p,'rival'))+'”':'')+'</span></button>'+relationBars(r)+'<div class="rival-meta"><span>Played with <b>'+e.with+'</b></span><span>Against <b>'+e.against+'</b> ('+e.wins+'W '+e.losses+'L)</span><span>Duels <b>'+e.duelWins+'/'+e.duels+'</b></span><span>Assists to/from <b>'+e.assistsTo+'/'+e.assistsFrom+'</b></span>'+((r.read||0)>=2?'<span class="read">Has read your weapon ('+r.read+')</span>':'')+((r.enc.counters||0)?'<span class="read">Evolved to beat you ×'+r.enc.counters+'</span>':'')+'</div>'+partnershipHtml(id,r,p)+intentRivalHtml(r)+rivalryRecordHtml(r)+(r.moments.length?'<div class="profile-timeline">'+r.moments.slice(-4).reverse().map(m=>'<div class="timeline-row"><span>'+esc(m.stage||'')+'</span><strong>'+esc(m.text)+'</strong></div>').join(''):'')+(r.moments.length?'</div>':'')+'</article>';}).join('');
 }
 // ===== EVENT DIRECTOR (src/engine/director.js) =====
 function directorContext(fixture){
@@ -3586,7 +3588,7 @@ function renderCareer(){
  $('#fixtureCount').textContent=(c.fixtureIndex+1)+' / '+c.fixtures.length;$('#fixtureType').textContent=fixture.type.toUpperCase();
  $('#homeLabel').textContent=fixture.type==='challenge'?'PLAYER':'YOUR SIDE';$('#homeTeam').textContent=fixture.team;const roleNote=c.temporaryPosition?' · TEMP '+(positionStage.options.find(o=>o.name===c.temporaryPosition)?.short||c.temporaryPosition):'';$('#homeStars').textContent=fixture.type==='challenge'?'One attempt. 100 goals required.':'OVR '+overall()+' · '+(state.run.selections.primaryWeapon?.name||'No weapon')+roleNote;
  $('#awayTeam').textContent=fixture.opponent;$('#awayStars').textContent=(fixture.stars||[]).slice(0,4).join(' · ');$('#fixtureStageTag').textContent=fixture.stage;$('#fixtureVenue').textContent=fixture.venue;
- renderCondition();renderTraining();renderPlans();renderObjectives();renderDash();renderDecision();
+ renderCondition();renderTraining();renderPlans();renderObjectives();renderPersonalPrep();renderDash();renderDecision();
  const inj=$('#injuryNotice');if(state.run.injury){inj.hidden=false;const ij=state.run.injury;inj.textContent=ij.name+(ij.out>0?' — unavailable for '+ij.out+' fixture(s)':' — playing limited ('+(ij.limited||0)+' fixture(s), −'+(ij.penalty||0)+' to effective attributes)')+(ij.rushed?' · rushed back':'')+'.';}else inj.hidden=true;
  repairPrepState();$('#playMatchBtn').disabled=c.prepPhase!==PREP_PHASE.READY;
  $('#playMatchBtn').textContent=fixture.type==='challenge'?'Spin 100 Goal Challenge':'Begin Contribution Spins';
@@ -4241,6 +4243,7 @@ function archiveCareer(){
 
 function bind(){
  document.addEventListener('pointerdown',()=>{if(audioEnabled){ensureAudio();startMusic();}},{once:true});
+ $('#personalPrepPanel')?.addEventListener('click',e=>{const b=e.target.closest('[data-personal-prep]');if(b)choosePersonalPrep(b.dataset.personalPrep);});
  $('#intentPanel')?.addEventListener('click',e=>{const b=e.target.closest('[data-intent]');if(b)chooseIntent(b.dataset.intent);});
  $('#spinBtn').addEventListener('click',spinCurrent);$('#nextBtn').addEventListener('click',nextBuild);$('#quickBuildBtn').addEventListener('click',quickBuild);
  $('#playerName').addEventListener('input',e=>{state.run.name=e.target.value.slice(0,36);renderPlayer();save();});
@@ -4282,7 +4285,7 @@ function exposeTestApi(){
   get state(){return state;},set state(v){state=v;},
   spinCurrent,nextBuild,quickBuild,newRun,startBetweenEvent,applyTraining,choosePlan,playFixture,advanceFixture,
   continueProCareer,simulateCareerEpilogue,archiveCareer,currentWheelStage,currentFixture,currentStats,effectiveStats,overall,
-  layoutFor,choose,contributionStage,TRAINING_ACTIONS,MATCH_PLANS,save,load,renderAll,chooseIntent,identityLedger,intentWeight,resolveIntent,BUILD_STAGES,
+  layoutFor,choose,contributionStage,TRAINING_ACTIONS,MATCH_PLANS,save,load,renderAll,chooseIntent,identityLedger,intentWeight,resolveIntent,BUILD_STAGES,prepPersonalOptions,choosePersonalPrep,rivalryHistory,
   injuryBlocksFixture,injuryRoomOptions,chooseInjuryRoom,treatKnock,planInjuryRisk,registerInjury,
   worldOf,ensureWorld,resolveDraft,qualificationStatus,objectiveOptions,chooseObjective,chooseDuelApproach,duelOdds,weaponsState,flowChance,
   pendingWheelChoice(){return(state.run.mode==='duelSpin'&&!state.run.pendingMatch?.duel?.approach)||(state.run.mode==='criticalSpin'&&!activeCritical()?.choice);},
@@ -4466,6 +4469,82 @@ function identityProfileHtml(){
 function intentRivalHtml(r){
  const entries=Object.entries(r.intentReads||{}).filter(([,n])=>n>=1).sort((a,b)=>b[1]-a[1]);if(!entries.length)return '';
  return '<p class="profile-sub">Scouted tendencies: '+entries.map(([k,v])=>esc(INTENTS.find(x=>x.key===k)?.name||k)+' '+v.toFixed(1)+'/6').join(' · ')+'</p>';
+}
+
+
+/* Optional personal preparation: one decision per fixture, no additional wheel. */
+function prepPersonalOptions(){
+ const c=state.run.career,f=currentFixture(),w=worldOf();if(!c||!w||!f||f.type==='challenge'||c.complete||c.report||c.pendingDecision||c.prepPhase!==PREP_PHASE.READY||injuryBlocksFixture(f))return [];
+ const cast=f.cast||ensureFixtureCast(f),store=relStore(),opts=[];
+ if(!cast)return opts;
+ const mates=cast.mine.filter(id=>id!=='me'&&w.players[id]).sort((a,b)=>(store[b]?.trust||25)-(store[a]?.trust||25)||w.players[b].ovr-w.players[a].ovr);
+ const opps=cast.opp.filter(id=>w.players[id]).sort((a,b)=>(store[b]?.rivalry||0)-(store[a]?.rivalry||0)||w.players[b].ovr-w.players[a].ovr);
+ for(const id of mates.slice(0,2)){
+  const q=w.players[id];opts.push({key:'bond:'+id,title:'Train with '+q.short,desc:'−4 fitness · +trust and compatibility · stronger combinations this match',actor:id,kind:'bond'});
+ }
+ for(const id of opps.slice(0,2)){
+  const q=w.players[id];opts.push({key:'scout:'+id,title:'Study '+q.short,desc:'−3 fitness · better adaptation in a duel; disrupt their reading of your approach',actor:id,kind:'scout'});
+  const rel=store[id];if(!c.forceDuel&&(rel?.rivalry||0)>=25&&state.run.fitness>=55)opts.push({key:'challenge:'+id,title:'Call out '+q.short,desc:'−5 fitness · guarantee a confrontation; more rivalry and pressure',actor:id,kind:'challenge'});
+ }
+ opts.push({key:'recover',title:'Protect your condition',desc:'+5 fitness · give up personal preparation',kind:'recover'});
+ return opts.filter(o=>o.kind==='recover'||state.run.fitness>=40);
+}
+function choosePersonalPrep(key){
+ const c=state.run.career;if(state.run.mode!=='career'||!c||c.personalPrep)return false;
+ const o=prepPersonalOptions().find(x=>x.key===key);if(!o)return false;
+ const r=o.actor?relationFor(o.actor):null,q=worldOf()?.players[o.actor];
+ if(o.kind==='recover')state.run.fitness=clamp(state.run.fitness+5,EW.injuries.FITNESS_FLOOR,100);
+ if(o.kind==='bond'){
+  state.run.fitness=clamp(state.run.fitness-4,EW.injuries.FITNESS_FLOOR,100);
+  relAdjust(o.actor,{trust:4,compat:3},'You spent extra time rehearsing a combination together.');
+  if(r&&EW.partnerships)EW.partnerships.apply(r,{xp:3});
+  c.tempMatchBonus=c.tempMatchBonus||{};c.tempMatchBonus.keyPasses=(c.tempMatchBonus.keyPasses||0)+.35;c.tempMatchBonus.assistP=(c.tempMatchBonus.assistP||0)+.012;
+ }
+ if(o.kind==='scout'){
+  state.run.fitness=clamp(state.run.fitness-3,EW.injuries.FITNESS_FLOOR,100);
+  c.adaptBonus=c.adaptBonus||{};c.adaptBonus[o.actor]=(c.adaptBonus[o.actor]||0)+6;
+  if(r){r.intentReads=r.intentReads||{};for(const k of Object.keys(r.intentReads))r.intentReads[k]=Math.max(0,r.intentReads[k]-1);}
+  relAdjust(o.actor,{respect:1},'You studied their movements before the fixture.');
+ }
+ if(o.kind==='challenge'){
+  state.run.fitness=clamp(state.run.fitness-5,EW.injuries.FITNESS_FLOOR,100);
+  c.forceDuel=o.actor;relAdjust(o.actor,{rivalry:5,hostility:2},'You challenged them to settle it on the pitch.');
+  c.personalChallenge=o.actor;
+  state.run.confidence=clamp(state.run.confidence+2,0,100);
+ }
+ c.personalPrep={key:o.key,title:o.title,actor:o.actor||null,desc:o.desc};
+ careerLog(o.title+' — '+o.desc+'.');save();renderAll();return true;
+}
+function renderPersonalPrep(){
+ const box=$('#personalPrepPanel');if(!box)return;const c=state.run.career,f=currentFixture();
+ box.hidden=!c||!f||f.type==='challenge'||c.report||c.prepPhase!==PREP_PHASE.READY||!!c.pendingDecision||injuryBlocksFixture(f);if(box.hidden)return;
+ if(c.personalPrep){box.innerHTML='<span class="kicker">PERSONAL PREPARATION · COMPLETE</span><p><strong>'+esc(c.personalPrep.title)+'</strong> · '+esc(c.personalPrep.desc)+'</p>';return;}
+ const opts=prepPersonalOptions();
+ box.innerHTML='<details><summary><strong>Personal preparation</strong> — optional, choose one</summary><p class="profile-sub">Use your last opportunity before kickoff to build a relationship, prepare a counter or recover.</p><div class="plan-grid">'+opts.map(o=>'<button type="button" class="plan-button" data-personal-prep="'+esc(o.key)+'"><strong>'+esc(o.title)+'</strong><span>'+esc(o.desc)+'</span></button>').join('')+'</div></details>';
+}
+function rivalryHistory(id,key,approach){
+ const c=state.run.career,r=relationFor(id),q=worldOf()?.players[id];if(!c||!r||!q)return;
+ const won=key==='decisive'||key==='win',lost=key==='beaten'||key==='humiliated',prev=r.lastDirectDuel;
+ const h=r.duelHistory||(r.duelHistory=[]),record={fx:c.fxNo||0,result:key,approach,stage:currentFixture()?.stage||''};
+ h.push(record);r.duelHistory=h.slice(-16);r.lastDirectDuel=key;
+ if(won){r.winStreak=(r.winStreak||0)+1;r.lossStreak=0;}
+ else if(lost){r.lossStreak=(r.lossStreak||0)+1;r.winStreak=0;}else{r.winStreak=0;r.lossStreak=0;}
+ if(won&&['beaten','humiliated'].includes(prev)){
+  r.revengeWins=(r.revengeWins||0)+1;state.run.confidence=clamp(state.run.confidence+3,0,100);
+  relAdjust(id,{rivalry:4,respect:4},'Revenge: you won the rematch after losing the previous duel.');
+  addMilestone('rivalry','Revenge against '+q.name+' after a previous defeat.');
+ }
+ if(lost&&r.lossStreak===2){relAdjust(id,{rivalry:6,hostility:2},'Two consecutive defeats. You need to find a different answer.');}
+ if(won&&r.winStreak===3){relAdjust(id,{respect:7,rivalry:4},'Three consecutive duel victories. They now have to evolve to catch you.');}
+ if(c.personalChallenge===id){
+  state.run.confidence=clamp(state.run.confidence+(won?4:lost?-5:0),0,100);
+  relAdjust(id,won?{respect:3,rivalry:3}:lost?{respect:-3,rivalry:3}:{rivalry:2},won?'You backed up your challenge.':lost?'Your public challenge ended in defeat.':'Your challenge remains unresolved.');
+  c.personalChallenge=null;
+ }
+}
+function rivalryRecordHtml(r){
+ if(!r.duelHistory?.length)return '';
+ return '<p class="profile-sub">Direct encounters: '+r.duelHistory.slice(-5).map(d=>esc(d.result.replace('_',' '))).join(' · ')+'<br>'+((r.winStreak||0)>1?'Win streak '+r.winStreak:(r.lossStreak||0)>1?'Losing streak '+r.lossStreak:'No current streak')+' · Revenge wins '+(r.revengeWins||0)+'</p>';
 }
 
 init();
